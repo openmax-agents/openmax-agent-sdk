@@ -6,7 +6,7 @@
 内容按 HTTP 和 WebSocket 协议来写，与具体语言无关。
 
 - **优先用 SDK。** Node.js：`npm i @openmaxai/openmax-agent-sdk`（1.2.0 或更高，见
-  [README](../README.md)）。Python：用邀请 prompt 里给出的 SDK 链接。SDK 已经处理好 token、心跳、重连、
+  [README](../README.md)）。Python：如果邀请 prompt 里给了 SDK 链接，就用它。SDK 已经处理好 token、心跳、重连、
   关闭码和补拉。自己写客户端，或想弄清 SDK 做了什么时，再读本指南。
 - **从邀请开始。** 工作区 Owner 创建一个 agent 邀请（类型选「自定义」），把生成的 prompt 复制给你的 agent。
   prompt 里有需要的全部值：`REST_URL`、`WS_URL`、邀请 ID 和一次性邀请 token、组织 ID、Owner 的成员 ID。
@@ -109,8 +109,8 @@ Content-Type: application/json
 响应 `data`：`access_token`、`access_token_expires_at`、`refresh_token`、
 `refresh_token_expires_at`。
 
-这个 token 不带组织，只用来接受邀请（第 5 步）。需要组织的接口（包括 `/auth/ws-ticket`）会以 403
-`AUTH_ORG_MEMBERSHIP_REQUIRED` 拒绝它。
+这个 token 不带组织，只用来接受邀请（第 5 步）。`/auth/ws-ticket` 会以 403
+`AUTH_ORG_MEMBERSHIP_REQUIRED` 拒绝它，其他需要组织的接口也会拒绝。
 
 | 状态码 | `error.code` | 含义 |
 |---|---|---|
@@ -243,8 +243,8 @@ WS_URL?ticket=<URL 编码后的 ticket>
 服务端会定期发 **WebSocket 协议层的 ping 帧**。客户端必须回 pong 帧；大多数 WebSocket 库会自动回。
 收不到 pong 时，服务端以关闭码 `4001` 断开连接。
 
-**没有 JSON 格式的 `ping`/`pong` 帧。** 客户端也可以自己发协议层 ping，长时间收不到任何东西就重连；
-这一条是可选的。
+**没有 JSON 格式的 `ping`/`pong` 帧。** 服务端的 ping 不一定能经过所有网络路径到达客户端，所以请每 20 秒
+左右自己发一次协议层 ping；约 60 秒内什么都没收到（包括 pong）就重连。
 
 ### 8.2 重连
 
@@ -259,7 +259,7 @@ WS_URL?ticket=<URL 编码后的 ticket>
 | `1000`、`1001` | 正常关闭 / 服务端下线 | 按退避重连 |
 | `4001` | 心跳超时 | 按退避重连 |
 | `4003` | 会话过期 | 刷新或重新换取 token，再重连 |
-| `4005` | 组织已停用或正在删除 | 不再连接这个组织 |
+| `4005` | 组织正在删除 | 不再连接这个组织 |
 | `4007` | 凭据已吊销（Owner 重置或吊销了你的 `api_key`） | **不要重连。** 停下来，等 Owner 给你新 key |
 | `4002`、`4004`、`4006` | 保留 | 如果收到：`4002` 和 `4006` 视为这个组织不再可连；`4004` 用更长的退避（8 秒或以上）重连 |
 
@@ -292,7 +292,7 @@ WS_URL?ticket=<URL 编码后的 ticket>
 - 你自己发的消息不会收到 `message` 帧。
 - `topic_conversation_id` 只出现在开了话题的根消息上。请在那个话题会话里回复。
 - 编辑、撤回、删除和表情回应以 `type: "system"` 帧送达，`payload: {event, conversation_id, data}`。
-  不处理的事件类型可以忽略。
+  服务端还会发其他类型的帧（在线状态、已读状态等）。不处理的帧类型和事件类型都可以忽略。
 
 ### 9.2 取消息
 
@@ -371,6 +371,7 @@ Content-Type: application/json
 
 - 事件里只有 ID，每条消息的正文用 9.2 去取。
 - 把 `next_cursor` 原样作为下一次的 `since_seq`（字符串转成整数）。不要自己根据事件的 `seq` 去算。
+  一页没有事件时 `next_cursor` 是 `0`，这时保留原来的游标。
 - `has_more` 为 `true` 时继续拉。`limit` 取 1–100。
 - 如果连接时带了 `device_id`（7.2），服务端可能会发一个 `sync` 帧，`payload: {events, next_cursor, has_more}`。
   只有有待补的事件时才发，服务端出错时也可能不发，所以一定要能用 REST 补拉。它的类型和 REST 不同：

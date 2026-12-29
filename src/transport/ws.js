@@ -2,7 +2,8 @@
  * WebSocket client for cws-comm.
  *
  *   - Auth:       one-time `ticket` query parameter; the handshake does not
- *                 need the connect headers the client also sends
+ *                 need the Authorization / X-Workspace-Id / X-Device-Id
+ *                 headers the client also sends
  *   - Heartbeat:  WS-level ping/pong; the server pings and the `ws` library
  *                 replies pong automatically. The server sends no JSON ping
  *                 frames (the JSON ping auto-reply below is kept, unused).

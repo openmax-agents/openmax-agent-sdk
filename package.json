@@ -1,6 +1,6 @@
 {
   "name": "@openmaxai/openmax-agent-sdk",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "CWS agent runtime SDK — cws-comm protocol layer (WS/auth/heartbeat/reconnect, sync, message codec, tm/kb/as/comm/core/conn service clients) extracted from zylos-openmax; consumed by runtime adapters.",
   "type": "module",
   "main": "src/index.js",
@@ -38,7 +38,7 @@
     "type": "git",
     "url": "git+https://github.com/openmaxai/openmax-agent-sdk.git"
   },
-  "license": "UNLICENSED",
+  "license": "MIT",
   "devDependencies": {
     "ajv": "^8.20.0"
   }

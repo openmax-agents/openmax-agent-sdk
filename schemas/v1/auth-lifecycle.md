@@ -5,7 +5,7 @@ is captured as a doc rather than a JSON Schema. It pins the ticket/bearer/
 close-code lifecycle every conformant SDK (JS today, Python/Hermes next) must
 implement. Faithful to `src/transport/token.js` and `src/transport/ws.js`.
 
-Version: `1.0.0`.
+Version: `1.1.0`.
 
 ## 1. Token acquisition (cws-core `auth.go`)
 
@@ -76,8 +76,9 @@ Exponential: `base * 2^attempt`, capped at `reconnectMaxMs` (default 30 000 ms).
 | `4004` | rate limited | reconnect with the longer (8 s base) backoff |
 | `4005` | workspace suspended | **terminal — stop this org** (`onFatal`) |
 | `4006` | duplicate connection | **terminal — stop this org** (`onFatal`) |
+| `4007` | credentials revoked | **terminal — stop this org** (`onFatal`) |
 
-Terminal codes = `{4002, 4005, 4006}`: the client sets `stopped=true` and invokes
+Terminal codes = `{4002, 4005, 4006, 4007}`: the client sets `stopped=true` and invokes
 `onFatal(code, reason)` instead of `onClose`. The orchestrator decrements its live
 org count and, when it reaches zero, invokes `onAllOrgsTerminated`. `4003` is
 handled in `onClose` by invalidating the token cache while preserving the sync

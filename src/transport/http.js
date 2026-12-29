@@ -351,7 +351,7 @@ export class CwsHttpClient {
   }
 
   // ── generic request impl (baseUrl + headers injected by caller) ─────────────
-  async _doRequest(baseUrl, method, path, { body, query, extraHeaders, orgId } = {}) {
+  async _doRequest(baseUrl, method, path, { body, query, extraHeaders, orgId, authenticate = true } = {}) {
     const url = buildUrl(baseUrl, path, query);
 
     // Only credential a request bound for the trusted CWS origin. `buildUrl`
@@ -366,7 +366,7 @@ export class CwsHttpClient {
         ...(trusted ? cfAccessHeaders(this._cfAccess) : {}),
         ...(extraHeaders || {}),
       };
-      const token = trusted ? await this._resolveToken(orgId) : '';
+      const token = trusted && authenticate ? await this._resolveToken(orgId) : '';
       if (token) headers.Authorization = `Bearer ${token}`;
       if (body !== undefined) headers['Content-Type'] = 'application/json';
 
@@ -392,7 +392,7 @@ export class CwsHttpClient {
 
     // 401 → refresh JWT and retry once. Throttle to one refresh per orgId per
     // window so an outage or misconfigured request can't storm /auth/refresh.
-    if (attempt.res.status === 401) {
+    if (authenticate && attempt.res.status === 401) {
       const effectiveOrgId = orgId || this._resolveDefaultOrgId() || '';
       if (this._tryConsumeRefreshAttempt(effectiveOrgId)) {
         this._logger.warn(
@@ -439,9 +439,15 @@ export class CwsHttpClient {
 
   // ── cws-core client (D8 envelope unwrap) ────────────────────────────────────
   async _request(method, path, opts = {}) {
+    const extraHeaders = { ...this._resolveCoreHeaders(), ...opts.extraHeaders };
+    if (opts.authenticate === false) {
+      for (const name of Object.keys(extraHeaders)) {
+        if (name.toLowerCase() === 'authorization') delete extraHeaders[name];
+      }
+    }
     const result = await this._doRequest(this._resolveBaseUrl(), method, path, {
       ...opts,
-      extraHeaders: { ...this._resolveCoreHeaders(), ...(opts.extraHeaders || {}) },
+      extraHeaders,
     });
     // cws-core wraps every response in a D8 envelope:
     //   - single:     { data, request_id, server_time }
@@ -458,6 +464,9 @@ export class CwsHttpClient {
   // Default-org variants (use COCO_ORG_ID env or resolveDefaultOrgId).
   get(path, query)    { return this._request('GET',    path, { query }); }
   post(path, body)    { return this._request('POST',   path, { body }); }
+  postUnauthenticated(path, body) {
+    return this._request('POST', path, { body, authenticate: false });
+  }
   patch(path, body)   { return this._request('PATCH',  path, { body }); }
   put(path, body)     { return this._request('PUT',    path, { body }); }
   del(path)           { return this._request('DELETE', path); }

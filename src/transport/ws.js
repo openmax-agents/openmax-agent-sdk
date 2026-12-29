@@ -20,13 +20,14 @@
  *       4004         — rate limited, reconnect with longer delay
  *       4005         — workspace suspended, STOP
  *       4006         — duplicate connection, STOP
+ *       4007         — credentials revoked, STOP
  *
  * Callbacks (all optional):
  *   onOpen(client)
  *   onMessage(frame)                — frame is parsed JSON, includes ping/pong
  *   onClose(code, reason, willReconnect)
  *   onFatal(code, reason)           — invoked instead of onClose when a
- *                                     terminal close code (4002/4005/4006) hits
+ *                                     terminal close code (4002/4005/4006/4007) hits
  *
  * The client auto-replies to `{type:'ping'}` frames with `{type:'pong'}` —
  * the message handler receives the ping but does NOT need to reply.
@@ -46,7 +47,7 @@ import { cfAccessHeaders } from './cf-access.js';
 
 const RECONNECT_BASE_MS = 1000;
 const FRAME_GRACE_MS = 5000;
-const TERMINAL_CLOSE_CODES = new Set([4002, 4005, 4006]);
+const TERMINAL_CLOSE_CODES = new Set([4002, 4005, 4006, 4007]);
 const RATE_LIMITED_CLOSE_CODES = new Set([4004]);
 
 export class WsClient {

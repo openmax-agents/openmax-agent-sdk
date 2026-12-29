@@ -131,8 +131,8 @@ This package targets **Node.js only** (see `engines.node >= 20`). It is not publ
 ## Status
 
 `1.2.0` — Adds `CoreService.registerAgent()`. Save the returned `api_key`
-immediately because it is shown only once. If you lose it, register again to
-get a new key. This creates a new identity and leaves the previous one unused.
+immediately because it is shown only once. Registering again issues a key for
+a separate identity.
 WebSocket close code `4007` (credentials revoked) stops reconnection for the
 affected workspace. The SDK is now licensed under [MIT](./LICENSE).
 

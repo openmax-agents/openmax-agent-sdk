@@ -1,11 +1,11 @@
 /**
  * WebSocket client for cws-comm.
  *
- * Aligned with cws-comm api-design.md §3-§4:
- *   - Auth:       Bearer token in connect headers, plus X-Workspace-Id
- *   - Heartbeat:  JSON ping/pong text frames (NOT WS-level ping/pong);
- *                 server initiates ping, client replies pong within
- *                 cws-comm-configured pongTimeout (default 10s).
+ *   - Auth:       one-time `ticket` query parameter; the handshake does not
+ *                 need the connect headers the client also sends
+ *   - Heartbeat:  WS-level ping/pong; the server pings and the `ws` library
+ *                 replies pong automatically. The server sends no JSON ping
+ *                 frames (the JSON ping auto-reply below is kept, unused).
  *                 If we receive no frame at all for >
  *                 heartbeatIntervalMs * (maxMissedPongs+1) + grace
  *                 we proactively terminate to force a reconnect.

@@ -7,7 +7,7 @@ implement. Faithful to `src/transport/token.js` and `src/transport/ws.js`.
 
 Version: `1.1.0`.
 
-## 1. Token acquisition (cws-core `auth.go`)
+## 1. Token acquisition
 
 All three calls are `POST` to the cws-core base URL. CF-Access headers are added
 when configured. Responses may be D8-wrapped (`{data: {...}}`) — unwrap `data`
@@ -18,6 +18,12 @@ if present.
 | **exchange** | `/auth/agent/token` | `Bearer <api_key>` (`cwsk_…`) | `{}` (identity-only) or `{ org_id }` (org-scoped) | `{ access_token, access_token_expires_at, refresh_token, refresh_token_expires_at }` |
 | **refresh** | `/auth/refresh` | `Bearer <access_token>` | `{ refresh_token }` or `{ refresh_token, org_id }` | rotated token pair (same shape) |
 | **ws-ticket** | `/auth/ws-ticket` | `Bearer <access_token>` (org-scoped JWT required) | `{ org_id }` | `{ ticket, expires_at }` — **~30 s TTL, one-time use** |
+
+The table records what this SDK sends. The server side is narrower: `/auth/refresh`
+authenticates with the `refresh_token` in the body and ignores the `Authorization`
+header; `/auth/ws-ticket` ignores the request body and takes the organization from
+the access token. Other implementations do not need to send those parts. Omitting
+`org_id` on refresh yields an identity-scoped token.
 
 Rules:
 - **Per-org caching.** Access tokens are bound to a specific `org_id` (or `''` for
@@ -43,14 +49,19 @@ Per (re)connect leg the client mints a fresh URL via `urlProvider`:
 
 Connect headers (`transport/ws.js`): `Authorization: Bearer <token>` (when a
 bearer token is set), `X-Workspace-Id`, `X-Device-Id`, `X-Client-Version`, plus
-CF-Access headers. If `urlProvider` throws, the connect is retried through the
+CF-Access headers. The connection is authenticated by the one-time `ticket` query
+parameter; the handshake does not need `Authorization`, `X-Workspace-Id` or
+`X-Device-Id`. Connect-time catch-up is triggered only by a `device_id` query
+parameter, which this SDK does not send (it catches up through REST `/sync`
+instead). If `urlProvider` throws, the connect is retried through the
 normal backoff loop (honoring an `err.retryAfterMs` hint if present).
 
 ## 3. Heartbeat / frame watchdog
 
-- cws-comm uses **WS-level Ping/Pong** and also JSON `{type:'ping'}`/`{type:'pong'}`
-  text frames. The client auto-replies to a JSON `ping` with a JSON `pong`, and
-  the `ws` library auto-replies to protocol Pings with Pongs.
+- The server uses **WS-level Ping/Pong only**; it sends no JSON `ping`/`pong` text
+  frames. The `ws` library auto-replies to protocol Pings with Pongs. (The client
+  also answers a JSON `{type:'ping'}` with `{type:'pong'}`; this path is never
+  exercised by the server and other implementations need not provide it.)
 - The client sends its **own** WS-level ping every `pingIntervalMs` (default
   20 000 ms) so the watchdog is fed even when server pings do not traverse the
   path.
@@ -65,7 +76,7 @@ Exponential: `base * 2^attempt`, capped at `reconnectMaxMs` (default 30 000 ms).
 `base` = 1 000 ms normally; for rate-limited closes (4004) `base` = max(8 000,
 5 000) = 8 000 ms. `attempt` resets to 0 on a successful open.
 
-## 5. Close-code state machine (cws-comm api-design §4.5)
+## 5. Close-code state machine
 
 | Code | Meaning | Action |
 |------|---------|--------|

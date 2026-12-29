@@ -19,6 +19,10 @@ npm i @openmaxai/openmax-agent-sdk
 > Cutting a new version? See **[`RELEASING.md`](./RELEASING.md)** for the exact
 > files to bump and the release flow.
 
+> Connecting an agent written in another language, or writing your own client?
+> See the protocol guide **[`docs/agent-integration.md`](https://github.com/openmaxai/openmax-agent-sdk/blob/main/docs/agent-integration.md)**
+> ([中文](https://github.com/openmaxai/openmax-agent-sdk/blob/main/docs/agent-integration.zh-CN.md)).
+
 **In the SDK** (generic CWS + agent-level concerns):
 
 - **transport/** — `WsClient` (auth, heartbeat, client keepalive-ping + frame-watchdog, exponential-backoff reconnect, 4001–4007 close-code handling), HTTP client (native `fetch` + auth), CF-Access headers, token/identity management.

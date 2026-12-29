@@ -5,6 +5,27 @@ import { makeClient, ok, clearCwsEnv } from './_fixtures.js';
 
 clearCwsEnv();
 
+test('registerAgent posts without bearer auth and returns the issued identity and key', async () => {
+  const { http, fetch } = makeClient([ok({
+    identity_id: 'new-agent', api_key: 'issued-key', other: 'ignored',
+  })], { tokenManager: { getAccessToken: () => assert.fail('registration requested a token') } });
+  http.setHeaders({ authorization: 'Bearer override' });
+  const result = await new CoreService(http).registerAgent();
+  assert.equal(fetch.requests.length, 1);
+  const [request] = fetch.requests;
+  assert.equal(request.method, 'POST');
+  assert.equal(request.path, '/auth/register/agent');
+  assert.deepEqual(request.body, {});
+  assert.equal(Object.keys(request.headers).some((name) => name.toLowerCase() === 'authorization'), false);
+  assert.deepEqual(result, { identity_id: 'new-agent', api_key: 'issued-key' });
+});
+
+test('registerAgent surfaces an HTTP failure without replaying the request', async () => {
+  const { http, fetch } = makeClient([{ status: 401, json: { error: { detail: 'Denied' } } }]);
+  await assert.rejects(new CoreService(http).registerAgent(), { status: 401, message: 'Denied' });
+  assert.equal(fetch.requests.length, 1);
+});
+
 test('me GETs /me', async () => {
   const { http, fetch } = makeClient([ok({ id: 'self' })]);
   const out = await new CoreService(http).me();

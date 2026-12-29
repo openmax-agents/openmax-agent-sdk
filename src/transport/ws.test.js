@@ -53,6 +53,36 @@ test('pingIntervalMs defaults to 20000 and is configurable', () => {
   assert.equal(b.pingIntervalMs, 5000);
 });
 
+test('revoked credentials stop reconnecting and report a terminal close', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const fatal = t.mock.fn();
+  const closed = t.mock.fn();
+  const { client, sockets } = makeClient({ onFatal: fatal, onClose: closed });
+  t.after(() => client.stop());
+  client.start();
+
+  sockets[0].emit('close', 4007, Buffer.from('revoked'));
+  t.mock.timers.tick(30000);
+  assert.equal(sockets.length, 1);
+  assert.equal(closed.mock.callCount(), 0);
+  assert.equal(fatal.mock.callCount(), 1);
+  assert.deepEqual(fatal.mock.calls[0].arguments, [4007, 'revoked']);
+});
+
+test('a transient close still reconnects', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const closed = t.mock.fn();
+  const { client, sockets } = makeClient({ onClose: closed });
+  t.after(() => client.stop());
+  client.start();
+
+  sockets[0].emit('close', 4001, Buffer.from('timeout'));
+  assert.equal(closed.mock.callCount(), 1);
+  assert.deepEqual(closed.mock.calls[0].arguments, [4001, 'timeout', true]);
+  t.mock.timers.tick(1000);
+  assert.equal(sockets.length, 2);
+});
+
 test('on open, a keepalive ping is sent every pingIntervalMs', () => {
   mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'] });
   try {

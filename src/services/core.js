@@ -42,6 +42,12 @@ export class CoreService {
 
   me() { return this.http.get(this._p('/me')); }
 
+  /** Register a new agent identity. Store the returned api_key securely on receipt. */
+  async registerAgent() {
+    const { identity_id, api_key } = await this.http.postUnauthenticated('/auth/register/agent', {});
+    return { identity_id, api_key };
+  }
+
   /**
    * Resolve THIS agent's public base URL for webhook-channel URL building.
    * Delegates to the injected agentDomain provider. Returns the provider's

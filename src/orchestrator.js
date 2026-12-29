@@ -74,7 +74,7 @@
  *       onConfigEvent,                  // agent.config.* → adapter persists
  *       onSystemNotice,                 // recall / edit (policy-gated) → adapter
  *       onConnectionEvent, onChannelEvent,  // connection.* / channel.* → adapter
- *       onOrgTerminated, onAllOrgsTerminated,  // 4002/4005/4006 fatal closes
+ *       onOrgTerminated, onAllOrgsTerminated,  // 4002/4005/4006/4007 fatal closes
  *       onFrameType,                    // observability hook per frame
  *     },
  *     reporters: { metrics, metricsIntervalMs, metricsInitialDelayMs, version },

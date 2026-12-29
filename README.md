@@ -21,7 +21,7 @@ npm i @openmaxai/openmax-agent-sdk
 
 **In the SDK** (generic CWS + agent-level concerns):
 
-- **transport/** — `WsClient` (auth, heartbeat, client keepalive-ping + frame-watchdog, exponential-backoff reconnect, 4001–4006 close-code handling), HTTP client (native `fetch` + auth), CF-Access headers, token/identity management.
+- **transport/** — `WsClient` (auth, heartbeat, client keepalive-ping + frame-watchdog, exponential-backoff reconnect, 4001–4007 close-code handling), HTTP client (native `fetch` + auth), CF-Access headers, token/identity management.
 - **protocol/** — frame dispatch, message codec (CWS message ↔ neutral shape), access policy, system-message handling.
 - **sync/** — `SyncEngine` (`/sync` gap catch-up) + inbox-ledger (dedup + contiguous ack).
 - **services/** — `tm` / `kb` / `as` / `comm` / `core` / `conn` service clients over the cws-core REST API.
@@ -129,6 +129,10 @@ Plain **JavaScript / ESM**, no build step (matches `zylos-openmax`; owner decisi
 This package targets **Node.js only** (see `engines.node >= 20`). It is not published for, nor consumable by, other language runtimes — those bind to the wire protocol directly. The plan for a shared, language-neutral contract is in [`CONTRACT.md`](./CONTRACT.md).
 
 ## Status
+
+`1.2.0` — Adds `registerAgent()` to register a new agent. WebSocket close code
+`4007` (credentials revoked) stops reconnection for the affected workspace.
+The SDK is now licensed under [MIT](./LICENSE).
 
 `1.1.0` — **outbound `@mention` support on the send side.** `resolveOutbound`
 returns the canonicalized text and the structured rows for the request's

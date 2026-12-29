@@ -35,7 +35,7 @@ Each file carries a `$id` and a `version`.
 | `wake-request.schema.json` | The `raft-channel-wake.v1` request (`{schema, messageId, conversationId, senderId?, contentPreview}`; `senderId` is optional, mirroring the inbound-message). |
 | `wake-result.schema.json` | The `deliver()` / `POST /wake` response: `{ok:true, runtimeSession?}` \| `{ok:false, failureClass, retryAfterMs?}`, including the `ok:true ⇔ "genuinely entered the runtime context"` invariant. |
 | `failure-class.schema.json` | The enumerated `failureClass` values and their retry semantics. |
-| `auth-lifecycle.md` | The ws-ticket / bearer / JWT-refresh flow and the 4001–4006 close-code state machine (a behavioral state machine, so a doc rather than a data shape). |
+| `auth-lifecycle.md` | The ws-ticket / bearer / JWT-refresh flow and the 4001–4007 close-code state machine. |
 
 ### 2. Shared golden conformance fixtures — `fixtures/v1/`
 

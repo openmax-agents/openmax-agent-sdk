@@ -5,12 +5,14 @@ import { makeClient, ok, clearCwsEnv } from './_fixtures.js';
 
 clearCwsEnv();
 
-test('registerAgent posts without bearer auth and returns the issued identity and key', async () => {
+test('registerAgent posts without bearer auth and returns the issued identity and key', async (t) => {
+  const getAccessToken = t.mock.fn(() => 'existing-token');
   const { http, fetch } = makeClient([ok({
     identity_id: 'new-agent', api_key: 'issued-key', other: 'ignored',
-  })], { tokenManager: { getAccessToken: () => assert.fail('registration requested a token') } });
+  })], { tokenManager: { getAccessToken } });
   http.setHeaders({ authorization: 'Bearer override' });
   const result = await new CoreService(http).registerAgent();
+  assert.equal(getAccessToken.mock.callCount(), 0);
   assert.equal(fetch.requests.length, 1);
   const [request] = fetch.requests;
   assert.equal(request.method, 'POST');

@@ -338,7 +338,7 @@ export class CwsAgentBridge {
     const processing = this.providers.storage.durable === true ? new Map() : null;
     return async (payload, initial = false) => {
       const notification = payload?.payload || payload;
-      const notifId = notification?.id;
+      const notifId = processing ? idStr(notification?.id) : notification?.id;
       const notifConv = notification?.conversation_id;
       const notifSender = notification?.sender_id;
       this.#log(`[ws] [${orgConfig.org_id}] message frame: id=${notifId || '<missing>'} conv=${notifConv || '<missing>'} sender=${notifSender || '?'}`);
@@ -680,7 +680,7 @@ export class CwsAgentBridge {
     const catchUp = async (floorSeq, reconnect = false) => {
       if (initialSyncPending) return;
       if (!durable) {
-        await sync.syncMissedEvents(orgConfig, sessionRef, floorSeq, undefined, { allowZero: inboxStarted });
+        await sync.syncMissedEvents(orgConfig, sessionRef, floorSeq);
         return;
       }
 

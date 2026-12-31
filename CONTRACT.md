@@ -107,11 +107,12 @@ JSDoc typedefs in `src/providers.js`, and the header block of
 After registering a new identity and accepting an invitation, an adapter may
 save `inbox_started: true` in that organization's session before its first
 connection. Return the boolean from `loadSession(orgId)`. With a zero cursor
-the bridge starts catch-up at the beginning of the inbox and retries transient
-failures while connected. If the connection drops, an unfinished first
-catch-up resumes on reconnect in the same process. After a process restart,
-a positive cursor resumes normal catch-up. The first catch-up logs and skips
-messages whose detail lookup returns HTTP 403 or 404.
+the bridge starts catch-up at the beginning of the inbox. While connected, it
+retries failed `/sync` requests, message detail lookups and deliveries.
+If the connection drops, an unfinished first catch-up resumes on reconnect in
+the same process. After a process restart, a positive cursor resumes normal
+catch-up. The first catch-up logs and skips messages whose detail lookup returns
+HTTP 403 or 404.
 
 Implement `saveSession(orgId, partial)` by merging the supplied fields into the
 same session record, preserving the marker. Supply a persistent `storage`
@@ -126,5 +127,12 @@ and tries catch-up again after the handler settles. Ordinary catch-up follows
 up once and releases the cursor if it has read 2,000 events with more still
 waiting. After this release, a message still being handled is not retried if
 it later fails. First catch-up retains the cursor and retries until it finishes.
+With durable storage, a live message whose detail lookup fails with anything
+other than HTTP 403 or 404 is not delivered immediately. With the marker or a
+positive cursor, catch-up delivers it after a later message or a reconnect.
 
 For adapters without `storage.durable: true`, catch-up can deliver a message twice if it is still being processed, including during the first catch-up of a marked inbox, so handlers should deduplicate by message ID.
+
+After `stop()`, create a new bridge instead of calling `start()` again on the
+same instance. Otherwise a message still being handled at that point may not be
+retried if it fails.

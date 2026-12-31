@@ -1552,6 +1552,47 @@ for (const trigger of ['gap check', 'reconnect']) {
   });
 }
 
+test('non-durable live lookup failure still delivers immediately', async (t) => {
+  let lookups = 0;
+  const scenario = inboxScenario({
+    session: { sync_seq: 1 }, storage: memoryStorage(), numericIds: true,
+    lookup: async (seq) => {
+      if (seq === 2 && ++lookups === 1) {
+        throw Object.assign(new Error('temporarily unavailable'), { status: 503 });
+      }
+    },
+  });
+  await openInbox(t, scenario);
+  scenario.bridge.injectFrame('org1', msgFrame({ id: 2 }));
+  await flush();
+  assert.equal(lookups, 1);
+  assert.deepEqual(scenario.delivered, ['2']);
+});
+
+test('durable ordinary catch-up advances past a failed detail lookup', async (t) => {
+  const session = { sync_seq: 1 };
+  let failedMessageLookups = 0;
+  const laterTexts = [];
+  const scenario = inboxScenario({
+    session, events: inboxEvents(3, true), storage: heldInboxStorage(),
+    lookup: async (seq) => {
+      if (seq === 2 && ++failedMessageLookups === 1) {
+        throw Object.assign(new Error('temporarily unavailable'), { status: 503 });
+      }
+    },
+    deliver: async (message) => {
+      if (message.messageId === '3') laterTexts.push(message.text);
+      return { ok: true };
+    },
+  });
+  await openInbox(t, scenario);
+  assert.deepEqual(scenario.requests, [1]);
+  assert.equal(failedMessageLookups, 1);
+  assert.deepEqual(laterTexts, ['hello']);
+  assert.equal(session.sync_seq, 3);
+  assert.deepEqual(scenario.acks, [3]);
+});
+
 for (const marked of [false, true]) {
   const mode = marked ? 'marked inbox' : 'saved position';
   test('gap recovery holds the cursor for a pending realtime delivery without disconnecting (' + mode + ')', async (t) => {

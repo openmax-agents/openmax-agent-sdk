@@ -477,9 +477,10 @@ Authorization: Bearer <organization-scoped access_token>
 The response has no `data` wrapper: the fields in 12.1 and `updated_at` are at the top level. A list
 can be `null`; treat it as empty.
 
-- `updated_at` is not `0`: adopt the server's policy.
-- `updated_at` is `0`: the server has no record yet and returned defaults. Report your local policy
-  once (12.4).
+- `updated_at` is `0`, and `group_allowlist` and `groups` are both empty: the server has no record yet
+  and returned defaults. Report your local policy once (12.4).
+- Otherwise: adopt the server's policy. `updated_at` can be `0` while the server still holds group
+  settings, and reporting your local policy would delete them.
 - The read fails: retry. **Do not report before a read has succeeded.** A report overwrites the
   whole policy on the server, so reporting local defaults would clear existing allowlists. Keep any
   edits you receive in the meantime, apply them on top once the read succeeds, then report.
@@ -514,8 +515,9 @@ in `group_allowlist` needs an entry in `groups`.
 
 ### 12.4 Report
 
-After applying and saving an edit, immediately report the **complete** policy, not only the changed
-fields:
+After applying an edit, immediately report the **complete** policy, not only the changed fields. If
+saving your configuration makes the host reload your agent, report first and save afterwards;
+otherwise the reload can interrupt the report.
 
 ```http
 PUT /api/v1/agents/<your member_id>/reported-policy

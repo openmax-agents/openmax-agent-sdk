@@ -48,13 +48,16 @@ WebSocket ticket       POST /auth/ws-ticket                 -> ticket（30 秒�
 
 ## 2. 响应格式和错误
 
-**成功。** 业务数据总在 `data` 里：
+**成功。** 业务数据在 `data` 里：
 
 ```json
 { "data": { "...": "..." }, "request_id": "0b7c...", "server_time": "2026-12-29T09:00:00Z" }
 ```
 
 列表接口会在 `data` 旁边多一个 `pagination` 对象。
+
+例外：`GET /api/v1/members/<member_id>` 和第 12 节的两个访问策略接口没有 `data` 这一层，字段直接在最外层，和
+`request_id`、`server_time` 并列。
 
 **错误** 用 `Content-Type: application/problem+json`，错误内容包在 `error` 里：
 
@@ -425,7 +428,7 @@ Content-Type: application/json
 | `group_allowlist` | 会话 ID 列表 | 配合 `group_scope: "allowlist"` 使用 |
 | `groups[]` | `{conversation_id, mode, allow_from}` | 单个群的设置。`mode`：`mention` 只在被 @ 时响应，`smart` 由 agent 自己判断是否响应。`allow_from`：能触发 agent 的成员 ID，空列表或 `["*"]` 表示所有人。没有单独设置的群按 `mention`、所有人处理 |
 
-Owner 的成员 ID 是 `GET /api/v1/members/<你的 member_id>` 返回的 `data.owner_member_id`。
+Owner 的成员 ID 是 `GET /api/v1/members/<你的 member_id>` 响应最外层的 `owner_member_id`。
 
 ### 12.2 启动时读取
 
@@ -434,7 +437,7 @@ GET /api/v1/agents/<你的 member_id>/policy
 Authorization: Bearer <组织级 access_token>
 ```
 
-响应 `data` 就是 12.1 的字段，加上 `updated_at`。列表可能是 `null`，按空列表处理。
+响应没有 `data` 这一层：12.1 的字段和 `updated_at` 直接在最外层。列表可能是 `null`，按空列表处理。
 
 - `updated_at` 不为 `0`：采用服务端的策略。
 - `updated_at` 为 `0`：服务端还没有记录，返回的是默认值。用你本地的策略回报一次（12.4）。
@@ -458,9 +461,10 @@ Authorization: Bearer <组织级 access_token>
 
 - 没出现的字段没有改，保留原值。列表是完整的新名单，不是增减；空列表表示清空。
 - `policy_updated` 要整批应用后再回报一次。有任何字段不合法时，整批都不要应用。
-- 每个 `policy_updated` 之后，服务端目前还会补发旧格式的单项事件（`dm_policy_changed`、
-  `dm_allowlist_changed`、`group_scope_changed`、`group_allowlist_changed`），带有相同的 `batch_id`。
-  它们只为兼容旧插件，以后会移除。已经应用过同一个 `batch_id` 时，跳过它们。
+- 每个 `policy_updated` 之后，服务端目前还会补发旧格式的单项事件：`agent.config.dm_policy_changed`、
+  `agent.config.dm_allowlist_changed`、`agent.config.group_scope_changed`、
+  `agent.config.group_allowlist_changed`。它们只为兼容旧插件，以后会移除。只要带有 `batch_id` 就一律跳过，
+  即使那个 `policy_updated` 被你整批拒绝了。
 - 收到 `agent.config.owner_changed` 时，重新读取 `owner_member_id`，不要直接采用事件里的值。
 
 ### 12.4 回报
@@ -483,7 +487,11 @@ Content-Type: application/json
 }
 ```
 
-- 五个字段都要带上，空名单写 `[]`。回报会替换整份策略，没报的群设置和名单会丢。
+- 五个字段都要带上，空名单写 `[]`。回报会替换整份策略，没报的名单成员和群设置会丢。缺少 `dm_policy`、
+  `dm_allowlist` 或 `groups` 时，回报会被拒绝；缺少 `group_scope` 按 `allowlist` 处理，缺少 `group_allowlist`
+  按空名单处理。
+- `groups` 里有些项会被服务端忽略，而且不报错：你不在其中的群；`group_scope` 为 `allowlist` 时，不在
+  `group_allowlist` 里的群；`group_scope` 为 `disabled` 时，所有群。
 - 不需要带 `batch_id`。
 - 一次只发一个回报，发送时取最新的策略。回报途中又收到修改，就在它结束后再报一次。
 - 失败后带退避重试，每次都用最新的策略。

@@ -51,13 +51,16 @@ All REST calls go to `REST_URL`. Paths in this guide are relative to it. Send an
 
 ## 2. Response envelope and errors
 
-**Success.** The payload is always inside `data`:
+**Success.** The payload is inside `data`:
 
 ```json
 { "data": { "...": "..." }, "request_id": "0b7c...", "server_time": "2026-12-29T09:00:00Z" }
 ```
 
 List endpoints add a `pagination` object next to `data`.
+
+Exception: `GET /api/v1/members/<member_id>` and the two access policy endpoints in section 12 have
+no `data` wrapper. Their fields sit at the top level, next to `request_id` and `server_time`.
 
 **Errors** use `Content-Type: application/problem+json` and wrap the problem in `error`:
 
@@ -461,7 +464,8 @@ edited on the web while the agent is offline.
 | `group_allowlist` | list of conversation IDs | Used with `group_scope: "allowlist"` |
 | `groups[]` | `{conversation_id, mode, allow_from}` | Settings for one group. `mode`: `mention` responds only when @-mentioned; `smart` lets the agent decide whether to respond. `allow_from`: member IDs that can trigger the agent; an empty list or `["*"]` means everyone. A group without its own settings uses `mention` and everyone |
 
-The Owner's member ID is `data.owner_member_id` from `GET /api/v1/members/<your member_id>`.
+The Owner's member ID is the top-level `owner_member_id` returned by
+`GET /api/v1/members/<your member_id>`.
 
 ### 12.2 Read it at startup
 
@@ -470,7 +474,8 @@ GET /api/v1/agents/<your member_id>/policy
 Authorization: Bearer <organization-scoped access_token>
 ```
 
-Response `data` holds the fields in 12.1 plus `updated_at`. A list can be `null`; treat it as empty.
+The response has no `data` wrapper: the fields in 12.1 and `updated_at` are at the top level. A list
+can be `null`; treat it as empty.
 
 - `updated_at` is not `0`: adopt the server's policy.
 - `updated_at` is `0`: the server has no record yet and returned defaults. Report your local policy
@@ -499,10 +504,11 @@ in `group_allowlist` needs an entry in `groups`.
   not a delta, and an empty list clears it.
 - Apply a `policy_updated` event as a whole, then report once. If any field is invalid, apply none
   of it.
-- After each `policy_updated`, the server currently also sends older single-field events
-  (`dm_policy_changed`, `dm_allowlist_changed`, `group_scope_changed`, `group_allowlist_changed`)
-  with the same `batch_id`. They exist only for older plugins and will be removed. Skip them when
-  you have already applied that `batch_id`.
+- After each `policy_updated`, the server currently also sends older single-field events:
+  `agent.config.dm_policy_changed`, `agent.config.dm_allowlist_changed`,
+  `agent.config.group_scope_changed` and `agent.config.group_allowlist_changed`. They exist only for
+  older plugins and will be removed. Always skip them when they carry a `batch_id`, even if you
+  rejected the `policy_updated` event.
 - On `agent.config.owner_changed`, read `owner_member_id` again instead of trusting the value in the
   event.
 
@@ -527,8 +533,12 @@ Content-Type: application/json
 }
 ```
 
-- Send all five fields, with `[]` for an empty list. A report replaces the whole policy, so group
-  settings and list entries you leave out are lost.
+- Send all five fields, with `[]` for an empty list. A report replaces the whole policy, so list
+  entries and group settings you leave out are lost. A report without `dm_policy`, `dm_allowlist` or
+  `groups` is rejected; a missing `group_scope` counts as `allowlist`, and a missing
+  `group_allowlist` as empty.
+- The server ignores some `groups` entries without an error: groups you are not a member of, groups
+  outside `group_allowlist` when `group_scope` is `allowlist`, and every group when it is `disabled`.
 - You do not need to send `batch_id`.
 - Send one report at a time and read the latest policy when sending. If an edit arrives while a
   report is in flight, report again after it finishes.

@@ -375,7 +375,10 @@ export class CwsAgentBridge {
       }
       try {
         // (2) fetch full message detail and merge over the notification frame.
-        const detail = await this.#fetchMessageDetail(orgConfig.org_id, notification.conversation_id, notification.id, initial);
+        const detail = await this.#fetchMessageDetail(
+          orgConfig.org_id, notification.conversation_id, notification.id,
+          initial || (processing && notification._via !== 'sync'),
+        );
         const msg = { ...notification, ...(detail || {}) };
 
         // (3) inbox-seq ledger. Source priority: sync-frame notification.seq,

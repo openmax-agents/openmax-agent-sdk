@@ -124,6 +124,7 @@ With durable storage, catch-up can deliver later messages while a previous
 message is still being handled. It holds the cursor before the pending message
 and tries catch-up again after the handler settles. Ordinary catch-up follows
 up once and releases the cursor if it has read 2,000 events with more still
-waiting. First catch-up retains the cursor and retries until it finishes.
+waiting. After this release, a message still being handled is not retried if
+it later fails. First catch-up retains the cursor and retries until it finishes.
 
 For adapters without `storage.durable: true`, catch-up can deliver a message twice if it is still being processed, including during the first catch-up of a marked inbox, so handlers should deduplicate by message ID.

@@ -1513,30 +1513,73 @@ test('marked first catch-up holds a full sweep through a ledger gap check', asyn
   assert.equal(scenario.delivered.length, 2052);
 });
 
-test('gap recovery holds the cursor for a pending realtime delivery without disconnecting', async (t) => {
-  enableHoldClock(t);
-  const pending = deferredInboxDelivery();
-  let attempts = 0;
-  const session = { sync_seq: 1 };
-  const events = [];
-  const scenario = inboxScenario({
-    storage: heldInboxStorage(), events, session,
-    deliver: async (message) => message.messageId === '2' && ++attempts === 1
-      ? pending.promise : { ok: true },
+for (const trigger of ['gap check', 'reconnect']) {
+  test('durable live lookup failure recovers the full message once after ' + trigger, async (t) => {
+    enableHoldClock(t);
+    const events = [];
+    const recoveredTexts = [];
+    let lookups = 0;
+    const scenario = inboxScenario({
+      session: { sync_seq: 1 }, events, storage: heldInboxStorage(),
+      lookup: async (seq) => {
+        if (seq === 2 && ++lookups === 1) {
+          throw Object.assign(new Error('temporarily unavailable'), { status: 503 });
+        }
+      },
+      deliver: async (message) => {
+        if (message.messageId === '2') recoveredTexts.push(message.text);
+        return { ok: true };
+      },
+    });
+    await openInbox(t, scenario);
+    scenario.bridge.injectFrame('org1', msgFrame({ id: 2 }));
+    await flush();
+    assert.equal(lookups, 1);
+    assert.deepEqual(scenario.delivered, []);
+
+    if (trigger === 'gap check') {
+      events.push(...inboxEvents(3, true));
+      scenario.bridge.injectFrame('org1', msgFrame({ id: 3 }));
+      await flush();
+      await holdClock(t, 20_000);
+      assert.deepEqual(scenario.delivered, ['3', '2']);
+    } else {
+      events.push(...inboxEvents(2, true));
+      await reopenHeldInbox(t, scenario);
+      assert.deepEqual(scenario.delivered, ['2']);
+    }
+    assert.deepEqual(recoveredTexts, ['hello']);
   });
-  await openInbox(t, scenario);
-  events.push(...inboxEvents(3, true));
-  scenario.bridge.injectFrame('org1', msgFrame({ id: 2 }));
-  scenario.bridge.injectFrame('org1', msgFrame({ id: 3 }));
-  await flush();
-  await holdClock(t, 20_000);
-  assert.deepEqual(scenario.requests, [1, 1]);
-  assertHeldPosition(scenario, session, 1);
-  pending.resolve({ ok: false });
-  await flush();
-  assert.deepEqual(scenario.delivered, ['2', '3', '2']);
-  assert.equal(session.sync_seq, 3);
-});
+}
+
+for (const marked of [false, true]) {
+  const mode = marked ? 'marked inbox' : 'saved position';
+  test('gap recovery holds the cursor for a pending realtime delivery without disconnecting (' + mode + ')', async (t) => {
+    enableHoldClock(t);
+    const pending = deferredInboxDelivery();
+    let attempts = 0;
+    const cursor = marked ? 0 : 1;
+    const session = marked ? { inbox_started: true } : { sync_seq: cursor };
+    const events = [];
+    const scenario = inboxScenario({
+      storage: heldInboxStorage(), events, session,
+      deliver: async (message) => message.messageId === '2' && ++attempts === 1
+        ? pending.promise : { ok: true },
+    });
+    await openInbox(t, scenario);
+    events.push(...inboxEvents(3, true));
+    scenario.bridge.injectFrame('org1', msgFrame({ id: 2 }));
+    scenario.bridge.injectFrame('org1', msgFrame({ id: 3 }));
+    await flush();
+    await holdClock(t, 20_000);
+    assert.deepEqual(scenario.requests, [cursor, cursor]);
+    assertHeldPosition(scenario, session, 1);
+    pending.resolve({ ok: false });
+    await flush();
+    assert.deepEqual(scenario.delivered, marked ? ['2', '3', '1', '2'] : ['2', '3', '2']);
+    assert.equal(session.sync_seq, 3);
+  });
+}
 
 for (const kind of ['default', 'memory', 'file']) {
   test('ordinary reconnect preserves legacy cursors and acknowledgments with ' + kind + ' storage', async (t) => {

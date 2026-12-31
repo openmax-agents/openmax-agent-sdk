@@ -86,6 +86,7 @@
  *          used by tests and manual replay).
  */
 
+import { setTimeout as delay } from 'node:timers/promises';
 import { WsClient, createDeduper } from './transport/ws.js';
 import { createInboxLedger } from './sync/inbox-ledger.js';
 import { SyncEngine } from './sync/sync-engine.js';
@@ -647,6 +648,25 @@ export class CwsAgentBridge {
     }
     const syncSeq = session.sync_seq ?? session.last_seq ?? 0;
     const sessionRef = { sync_seq: syncSeq };
+    const inboxStarted = session.inbox_started === true;
+    let initialSync;
+    let initialController;
+
+    const cancelInitialSync = () => initialController?.abort();
+    const catchUpNewInbox = async (signal) => {
+      let retryDelay = 1000;
+      while (!signal.aborted) {
+        if (await sync.syncMissedEvents(orgConfig, sessionRef, null, signal)) return;
+        if (signal.aborted) return;
+        try {
+          await delay(retryDelay, undefined, { signal, ref: false });
+        } catch (error) {
+          if (error.name === 'AbortError') return;
+          throw error;
+        }
+        retryDelay = Math.min(retryDelay * 2, 30_000);
+      }
+    };
     if (sessionRef.sync_seq) this.#log(`[${orgId}] warm-restart: sync_seq=${sessionRef.sync_seq}`);
 
     // SyncEngine — one per org, its onMessage bound to THIS org's pipeline so
@@ -677,7 +697,9 @@ export class CwsAgentBridge {
       // failed, so the ledger never recorded that seq). The old handler discarded
       // the arg and swept only from sessionRef.sync_seq — which can be ahead of
       // the durable ack, leaving that hole unrecoverable.
-      onGapSync: (ackedSeq) => { sync.syncMissedEvents(orgConfig, sessionRef, ackedSeq); },
+      onGapSync: (ackedSeq) => {
+        if (!initialSync) sync.syncMissedEvents(orgConfig, sessionRef, ackedSeq);
+      },
     });
     await ledger.load();
     if (syncSeq > 0) ledger.setAckedSeq(syncSeq);
@@ -745,7 +767,27 @@ export class CwsAgentBridge {
         // reconnect. Fired here, matching comm-bridge onOpen order.
         this._reportAgentOnline(orgConfig).catch(e =>
           this.#warn(`[${orgId}] online-report failed: ${e.message} — will retry on next reconnect`));
-        if (!sessionRef.sync_seq) {
+        if (inboxStarted && (!sessionRef.sync_seq || initialSync)) {
+          const previousSync = initialSync;
+          cancelInitialSync();
+          const controller = new AbortController();
+          initialController = controller;
+          const work = (async () => {
+            await previousSync;
+            if (controller.signal.aborted) return;
+            if (sessionRef.sync_seq > 0) {
+              await sync.syncMissedEvents(orgConfig, sessionRef);
+            } else {
+              await catchUpNewInbox(controller.signal);
+            }
+          })();
+          initialSync = work;
+          try {
+            await work;
+          } finally {
+            if (initialSync === work) initialSync = undefined;
+          }
+        } else if (!sessionRef.sync_seq) {
           // First-ever connect: seek to inbox end, seed the ledger.
           await sync.initSyncSeq(orgConfig, sessionRef);
           if (sessionRef.sync_seq) ledger.setAckedSeq(sessionRef.sync_seq);
@@ -756,6 +798,7 @@ export class CwsAgentBridge {
       },
       onMessage: onFrame,
       onClose: (code, reason, willReconnect) => {
+        cancelInitialSync();
         this.#log(`[${orgId}] closed code=${code} reason="${reason || ''}" reconnect=${willReconnect}`);
         if (code === 4003) {
           // Session expired: drop cached JWT/ticket; keep sync_seq for catch-up.
@@ -764,6 +807,7 @@ export class CwsAgentBridge {
         }
       },
       onFatal: (code, reason) => {
+        cancelInitialSync();
         this.logger.error?.(`[${orgId}] FATAL close code=${code} reason="${reason || ''}" — stopping this org`);
         this._liveOrgCount -= 1;
         this.callbacks.onOrgTerminated?.(orgConfig, code, reason);
@@ -774,7 +818,7 @@ export class CwsAgentBridge {
       },
     });
 
-    this._orgs.set(orgId, { orgConfig, sessionRef, ledger, sync, ws, onFrame, handleIncomingMessage });
+    this._orgs.set(orgId, { orgConfig, sessionRef, ledger, sync, ws, onFrame, handleIncomingMessage, cancelInitialSync });
     this._liveOrgCount += 1;
     ws.start();
     this.#log(`[${orgId}] started`);
@@ -862,6 +906,7 @@ export class CwsAgentBridge {
     this._timers = [];
     const flushes = [];
     for (const [orgId, rec] of this._orgs) {
+      rec.cancelInitialSync();
       try { rec.ws.stop(); } catch {}
       // #4: flush the session sync cursor from the ledger's durable watermark
       // before shutdown, so a restart resumes from the last genuinely-consumed

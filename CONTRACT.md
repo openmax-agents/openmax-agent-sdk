@@ -100,3 +100,17 @@ The design doc (module map, cut line, wake contract, migration phasing), the
 JSDoc typedefs in `src/providers.js`, and the header block of
 `src/orchestrator.js` remain a useful narrative reference — but `schemas/v1/` +
 `fixtures/v1/` are the authoritative contract.
+
+
+## New inbox catch-up
+
+After registering a new identity and accepting an invitation, an adapter may
+save `inbox_started: true` in that organization's session before its first
+connection. Return the boolean from `loadSession(orgId)`. With a zero cursor
+the bridge starts catch-up at the beginning of the inbox and retries transient
+failures while connected. A positive cursor resumes normal catch-up.
+
+Implement `saveSession(orgId, partial)` by merging the supplied fields into the
+same session record, preserving the marker. Supply a persistent `storage`
+provider for the inbox ledger so completed deliveries can be deduplicated on
+restart. A crash before the ledger write completes can still cause redelivery.

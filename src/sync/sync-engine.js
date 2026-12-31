@@ -26,6 +26,7 @@
  *     `syncMissedEvents` and its `onAck` to `ackSync`, mirroring startOrgWs.
  */
 
+import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { consoleLogger } from '../providers.js';
 
 // Cap a single catch-up sweep to avoid pulling an unbounded backlog after a
@@ -89,9 +90,11 @@ export class SyncEngine {
    *        min(sessionRef.sync_seq, floorSeq) so a hole BELOW the persisted
    *        cursor is re-pulled (issue #5). Omitted/null on the reconnect
    *        catch-up path → sweeps from the cursor exactly as before.
+   * @param {AbortSignal} [initialSignal]  first catch-up from zero. Returns true
+   *        only after draining the backlog for this connection.
    */
-  async syncMissedEvents(orgConfig, sessionRef, floorSeq = null) {
-    if (!sessionRef.sync_seq) return; // first-ever connect → nothing to catch up
+  async syncMissedEvents(orgConfig, sessionRef, floorSeq = null, initialSignal) {
+    if (!initialSignal && !sessionRef.sync_seq) return; // first-ever connect → nothing to catch up
     if (this._inFlight.has(orgConfig.org_id)) {
       this._log(`[${orgConfig.org_id}] sync already in flight, skipping`);
       return;
@@ -105,22 +108,26 @@ export class SyncEngine {
       // ledger never recorded that seq). Sweeping from min(cursor, ack) re-pulls
       // that hole; replays at/under the cursor are rejected by ledger.has(), so
       // the lower floor never double-delivers.
-      const startSeq = (typeof floorSeq === 'number' && floorSeq >= 0)
+      const startSeq = initialSignal ? 0 : (typeof floorSeq === 'number' && floorSeq >= 0)
         ? Math.min(cursorSeq, floorSeq)
         : cursorSeq;
       let sinceSeq = startSeq;
       let totalSynced = 0;
       let hasMore = true;
 
-      while (hasMore && totalSynced < this.maxEvents) {
+      let batchSize = 0;
+      while (hasMore && (initialSignal || totalSynced < this.maxEvents)) {
+        if (initialSignal?.aborted) return;
         const res = await this.http.postForOrg(orgConfig.org_id, this._p('/sync'), {
           since_seq: sinceSeq,
           device_id: this.deviceId,
           limit: this.pageSize,
         });
+        if (initialSignal?.aborted) return;
         const events = Array.isArray(res?.events) ? res.events : [];
         hasMore = res?.has_more === true;
-        if (events.length === 0) break;
+        if (events.length === 0 && !(initialSignal && hasMore)) break;
+        const pageStart = sinceSeq;
 
         for (const ev of events) {
           if (!ev?.message_id || !ev.conversation_id) continue;
@@ -130,16 +137,25 @@ export class SyncEngine {
             seq: ev.seq,
             _via: 'sync',
           });
+          if (initialSignal?.aborted) return;
           if (typeof ev.seq === 'number' && ev.seq > sinceSeq) sinceSeq = ev.seq;
         }
         totalSynced += events.length;
+        if (initialSignal) {
+          if (hasMore && sinceSeq === pageStart) throw new Error('initial sync did not advance');
+          batchSize += events.length;
+          if (hasMore && batchSize >= this.maxEvents) {
+            await yieldTurn();
+            batchSize = 0;
+          }
+        }
       }
 
       // Persist the sync cursor (inbox seq) so the next reconnect resumes here.
       // Never rewind: a lower gap-sync floor must not move the durable cursor
       // backwards (seqs above the floor stay consumed — deduped on any replay).
-      const newCursor = Math.max(cursorSeq, sinceSeq);
-      if (newCursor > cursorSeq) {
+      const newCursor = Math.max(initialSignal ? sessionRef.sync_seq : cursorSeq, sinceSeq);
+      if (newCursor > (initialSignal ? sessionRef.sync_seq : cursorSeq)) {
         sessionRef.sync_seq = newCursor;
         this.saveSession(orgConfig.org_id, { sync_seq: newCursor });
       }
@@ -150,8 +166,10 @@ export class SyncEngine {
       }
       // Ack the highest processed seq to cws-comm (best-effort).
       if (sinceSeq > 0) await this.ackSync(orgConfig, sinceSeq);
+      if (initialSignal) return !initialSignal.aborted;
     } catch (err) {
-      this._warn(`[${orgConfig.org_id}] sync failed: ${err.message} — will retry on next reconnect`);
+      if (initialSignal?.aborted) return;
+      this._warn(`[${orgConfig.org_id}] sync failed: ${err.message}${initialSignal ? "" : " — will retry on next reconnect"}`);
     } finally {
       this._inFlight.delete(orgConfig.org_id);
     }

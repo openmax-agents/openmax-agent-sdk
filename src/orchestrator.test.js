@@ -1,6 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { spawnSync } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 import { CwsAgentBridge } from './orchestrator.js';
 import { CwsHttpClient } from './transport/http.js';
@@ -867,3 +872,222 @@ test('send() omits mentions when none are given', async () => {
   const call = fetch.calls.find(c => c.method === 'POST' && /\/conversations\/c7\/messages$/.test(c.url));
   assert.ok(!('mentions' in JSON.parse(call.opts.body)));
 });
+
+function inboxScenario({ session = {}, events = [], deliver, storage } = {}) {
+  const requests = [];
+  const delivered = [];
+  const { http } = makeHttp([
+    { match: (url) => /\/conversations\/c1$/.test(url), data: { id: 'c1', type: 'dm' } },
+  ]);
+  const get = http.getForOrg.bind(http);
+  http.getForOrg = async (org, path) => {
+    const match = /\/messages\/m(\d+)$/.exec(path);
+    if (!match) return get(org, path);
+    const seq = Number(match[1]);
+    return {
+      id: 'm' + seq, sender_id: 'u1', inbox_seq: seq, seq, type: 'text',
+      content: { content_type: 'text', body: { text: 'hello' } },
+    };
+  };
+  const post = http.postForOrg.bind(http);
+  http.postForOrg = async (org, path, body) => {
+    if (!path.endsWith('/sync')) return post(org, path, body);
+    requests.push(body.since_seq);
+    const available = events.filter((event) => event.seq > body.since_seq);
+    return { events: available.slice(0, body.limit), has_more: available.length > body.limit };
+  };
+  return {
+    ...makeBridge({
+      http, orgConfigs: [baseOrg()], storage,
+      callbacks: {
+        loadSession: async () => session,
+        saveSession: (_org, partial) => Object.assign(session, partial),
+      },
+      inbound: { deliver: async (message) => {
+        delivered.push(message.messageId);
+        return deliver ? deliver(message) : { ok: true };
+      } },
+    }),
+    requests, delivered,
+  };
+}
+
+function inboxEvents(count) {
+  return Array.from({ length: count }, (_, index) => ({
+    seq: index + 1, message_id: 'm' + (index + 1), conversation_id: 'c1',
+  }));
+}
+
+async function openInbox(t, scenario) {
+  t.after(() => scenario.bridge.stop());
+  await scenario.bridge.start();
+  await flush();
+  scenario.sockets[0].emit('open');
+  await flush();
+}
+
+test('marked inbox delivers backlog in order and resumes from its saved cursor', async (t) => {
+  const session = { inbox_started: true };
+  const events = inboxEvents(3);
+  const first = inboxScenario({ session, events: events.slice(0, 2) });
+  await openInbox(t, first);
+  assert.deepEqual(first.delivered, ['m1', 'm2']);
+  assert.equal(session.sync_seq, 2);
+  await first.bridge.stop();
+  const next = inboxScenario({ session, events });
+  await openInbox(t, next);
+  assert.deepEqual(next.requests, [2]);
+  assert.deepEqual(next.delivered, ['m3']);
+});
+
+for (const count of [1, 2]) {
+  test('initial inbox retries a failed delivery with ' + count + ' pending message(s)', async (t) => {
+    let attempts = 0;
+    const scenario = inboxScenario({
+      session: { inbox_started: true },
+      events: inboxEvents(count),
+      deliver: async (message) => ({
+        ok: message.messageId !== 'm' + count || ++attempts > 1,
+      }),
+    });
+    await openInbox(t, scenario);
+    assert.equal(attempts, 1);
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    assert.equal(attempts, 2);
+    assert.deepEqual(scenario.delivered, count === 1 ? ['m1', 'm1'] : ['m1', 'm2', 'm2']);
+  });
+}
+
+test('initial inbox continues over the ordinary 2000-event sweep limit', async (t) => {
+  const session = { inbox_started: true };
+  const scenario = inboxScenario({ session, events: inboxEvents(2001) });
+  await openInbox(t, scenario);
+  assert.equal(scenario.delivered.length, 2001);
+  assert.equal(scenario.requests.at(-1), 2000);
+  assert.equal(session.sync_seq, 2001);
+});
+
+for (const session of [{}, { sync_seq: 0 }, { inbox_started: 'true' }]) {
+  test('ordinary zero cursor seeks without replay or automatic retries ' + JSON.stringify(session), async (t) => {
+    const scenario = inboxScenario({ session, events: inboxEvents(2), deliver: async () => ({ ok: false }) });
+    await openInbox(t, scenario);
+    assert.deepEqual(scenario.requests, [0]);
+    assert.deepEqual(scenario.delivered, []);
+    scenario.bridge.injectFrame('org1', msgFrame({ id: 'm3' }));
+    await flush();
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    assert.deepEqual(scenario.delivered, ['m3']);
+    assert.deepEqual(scenario.requests, [0]);
+  });
+}
+
+for (const action of ['stop', 'disconnect']) {
+  test(action + ' cancels initial inbox retry after delivery failure', async (t) => {
+    const scenario = inboxScenario({
+      session: { inbox_started: true },
+      events: inboxEvents(1),
+      deliver: async () => ({ ok: false }),
+    });
+    await openInbox(t, scenario);
+    assert.deepEqual(scenario.delivered, ['m1']);
+    if (action === 'stop') {
+      await scenario.bridge.stop();
+    } else {
+      scenario.sockets[0].emit('close', 1006, Buffer.alloc(0));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    assert.deepEqual(scenario.requests, [0]);
+  });
+}
+
+test('marked empty inbox is fetched again on a new connection', async (t) => {
+  const events = [];
+  const scenario = inboxScenario({ session: { inbox_started: true }, events });
+  await openInbox(t, scenario);
+  assert.deepEqual(scenario.requests, [0]);
+  scenario.sockets[0].emit('close', 1006, Buffer.alloc(0));
+  events.push(...inboxEvents(1));
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  await flush();
+  assert.equal(scenario.sockets.length, 2);
+  scenario.sockets[1].emit('open');
+  await flush();
+  assert.deepEqual(scenario.requests, [0, 0]);
+  assert.deepEqual(scenario.delivered, ['m1']);
+});
+
+
+function inboxFileStorage(directory) {
+  return {
+    async get(key) {
+      try {
+        return await readFile(join(directory, key), 'utf8');
+      } catch (error) {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      }
+    },
+    async set(key, value) { await writeFile(join(directory, key), value); },
+  };
+}
+
+test('initial inbox crash fixture', { skip: !process.env.TEST_INBOX_DIRECTORY }, async (t) => {
+  const directory = process.env.TEST_INBOX_DIRECTORY;
+  const storage = inboxFileStorage(directory);
+  let delivered;
+  const entered = new Promise((resolve) => { delivered = resolve; });
+  const complete = process.env.TEST_INBOX_COMPLETE === 'yes';
+  const scenario = inboxScenario({
+    storage,
+    session: { inbox_started: true },
+    deliver: async () => {
+      delivered();
+      return complete ? { ok: true } : new Promise(() => {});
+    },
+  });
+  await openInbox(t, scenario);
+  assert.deepEqual(scenario.requests, [0]);
+  scenario.bridge.injectFrame('org1', msgFrame());
+  await entered;
+  if (complete) {
+    const until = Date.now() + 5000;
+    while (true) {
+      const data = await storage.get('inbox-org1.json');
+      if (data && JSON.parse(data).acked_seq === 1) break;
+      assert.ok(Date.now() < until, 'completed delivery must reach the file');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  }
+  process.kill(process.pid, 'SIGKILL');
+});
+
+for (const complete of [false, true]) {
+  test('initial inbox restart ' + (complete ? 'deduplicates a saved delivery' : 'recovers an interrupted delivery'), async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), 'inbox-restart-'));
+    const storage = inboxFileStorage(directory);
+    const child = spawnSync(process.execPath, [
+      '--test-name-pattern=^initial inbox crash fixture$',
+      fileURLToPath(import.meta.url),
+    ], {
+      env: {
+        ...process.env,
+        TEST_INBOX_DIRECTORY: directory,
+        TEST_INBOX_COMPLETE: complete ? 'yes' : 'no',
+      },
+      encoding: 'utf8',
+      timeout: 10000,
+    });
+    assert.equal(child.signal, 'SIGKILL', child.stdout + child.stderr);
+    const scenario = inboxScenario({
+      storage, session: { inbox_started: true }, events: inboxEvents(1),
+    });
+    try {
+      await openInbox(t, scenario);
+      assert.deepEqual(scenario.requests, [complete ? 1 : 0]);
+      assert.deepEqual(scenario.delivered, complete ? [] : ['m1']);
+    } finally {
+      await scenario.bridge.stop();
+      await rm(directory, { recursive: true });
+    }
+  });
+}

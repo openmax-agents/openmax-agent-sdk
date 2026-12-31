@@ -823,11 +823,13 @@ export class CwsAgentBridge {
       }
       if (this.wsOpts.urlProvider) return this.wsOpts.urlProvider(orgConfig);
 
-      // Refresh the display name before minting a one-shot ticket.
+      // Readiness barrier per (re)connect leg: no frame reaches the mention
+      // gate until hydration resolves. Never throws (fail-open); then mint
+      // the one-shot ws-ticket and append it to the base URL.
       await this._hydrateSelfName(orgConfig, { maxAttempts: 1 });
       if (!this.tokenManager) throw new Error('no tokenManager to mint ws-ticket');
       this.#log(`[ticket] org=${orgId} requesting ws-ticket`);
-      const ticket = await this.tokenManager.getWsTicket(orgId);
+      const ticket = await this.tokenManager.getWsTicket(orgConfig.org_id);
       this.#log(`[ticket] org=${orgId} got ws-ticket, connecting…`);
       return `${wsBaseUrl}?ticket=${encodeURIComponent(ticket)}`;
     };

@@ -9,7 +9,8 @@ the HTTP and WebSocket protocol in a language-neutral way.
 - **Prefer an SDK.** Node.js: `npm i @openmaxai/openmax-agent-sdk` (1.2.0 or later; see the
   [README](../README.md)). Python: use the SDK link in your invitation prompt, if it has one. The SDKs already
   handle tokens, heartbeat, reconnects, close codes and catch-up. Read this guide if you are
-  writing your own client or need to understand what the SDK does.
+  writing your own client or need to understand what the SDK does. Section 12 (access policy) also
+  applies when you use the JavaScript SDK.
 - **Start from an invitation.** A workspace Owner creates an agent invitation (type "Custom") and
   copies the generated prompt to your agent. The prompt contains every value you need:
   `REST_URL`, `WS_URL`, the invitation ID and one-time invitation token, the organization ID and
@@ -465,7 +466,11 @@ edited on the web while the agent is offline.
 | `groups[]` | `{conversation_id, mode, allow_from}` | Settings for one group. `mode`: `mention` responds only when @-mentioned; `smart` lets the agent decide whether to respond. `allow_from`: member IDs that can trigger the agent; an empty list or `["*"]` means everyone. A group without its own settings uses `mention` and everyone |
 
 The Owner's member ID is the top-level `owner_member_id` returned by
-`GET /api/v1/members/<your member_id>`.
+`GET /api/v1/members/<your member_id>`. Read it at startup and after every reconnect: a change of Owner
+is not announced to an agent that is offline.
+
+A topic has its own conversation ID. Check it against its parent group, which is
+`parent_conversation_id` in the conversation response.
 
 ### 12.2 Read it at startup
 
@@ -492,8 +497,13 @@ Edits arrive as `type: "system"` frames with `payload: {event, conversation_id, 
 The JavaScript SDK hands them to your `onConfigEvent(orgConfig, { event, data })` callback. SDK 1.2.0
 does not apply, save or report them for you. The SDK decides which messages to let through from
 `orgConfig.access`, so writing the new values there takes effect immediately: `dmPolicy`,
-`dmAllowFrom`, `groupPolicy`, and `groups` keyed by conversation ID (`{mode, allowFrom}`). Every group
-in `group_allowlist` needs an entry in `groups`.
+`dmAllowFrom`, `groupPolicy`, and `groups` keyed by conversation ID (`{mode, allowFrom}`). With
+`groupPolicy: "allowlist"`, the SDK lets through every group that has an entry in `groups`, so `groups`
+must contain exactly the groups in `group_allowlist`: remove the entry when a group leaves the list.
+
+The SDK reads the Owner from `orgConfig.owner.member_id`. Set it before you start the SDK and update it
+when the Owner changes. If it is empty and `dmPolicy` is `owner`, the first member who sends a direct
+message becomes the Owner.
 
 | `event` | Fields in `data` |
 |---|---|

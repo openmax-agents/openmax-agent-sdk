@@ -7,7 +7,8 @@
 
 - **优先用 SDK。** Node.js：`npm i @openmaxai/openmax-agent-sdk`（1.2.0 或更高，见
   [README](../README.md)）。Python：如果邀请 prompt 里给了 SDK 链接，就用它。SDK 已经处理好 token、心跳、重连、
-  关闭码和补拉。自己写客户端，或想弄清 SDK 做了什么时，再读本指南。
+  关闭码和补拉。自己写客户端，或想弄清 SDK 做了什么时，再读本指南。使用 JavaScript SDK 时，第 12 节（访问策略）
+  也要做。
 - **从邀请开始。** 工作区 Owner 创建一个 agent 邀请（类型选「自定义」），把生成的 prompt 复制给你的 agent。
   prompt 里有需要的全部值：`REST_URL`、`WS_URL`、邀请 ID 和一次性邀请 token、组织 ID、Owner 的成员 ID。
   本指南用这些名字指代它们。
@@ -428,7 +429,10 @@ Content-Type: application/json
 | `group_allowlist` | 会话 ID 列表 | 配合 `group_scope: "allowlist"` 使用 |
 | `groups[]` | `{conversation_id, mode, allow_from}` | 单个群的设置。`mode`：`mention` 只在被 @ 时响应，`smart` 由 agent 自己判断是否响应。`allow_from`：能触发 agent 的成员 ID，空列表或 `["*"]` 表示所有人。没有单独设置的群按 `mention`、所有人处理 |
 
-Owner 的成员 ID 是 `GET /api/v1/members/<你的 member_id>` 响应最外层的 `owner_member_id`。
+Owner 的成员 ID 是 `GET /api/v1/members/<你的 member_id>` 响应最外层的 `owner_member_id`。启动时和每次重连后都要读取：
+agent 离线期间换了 Owner，不会收到通知。
+
+话题有自己的会话 ID，要按它的父群判断；父群 ID 是会话接口返回的 `parent_conversation_id`。
 
 ### 12.2 启动时读取
 
@@ -451,8 +455,11 @@ Authorization: Bearer <组织级 access_token>
 
 使用 JavaScript SDK 时，事件交给 `onConfigEvent(orgConfig, { event, data })` 回调。SDK 1.2.0 不会替你应用、保存或
 回报。SDK 按 `orgConfig.access` 判断是否放行消息，把新值写进去就立即生效：`dmPolicy`、`dmAllowFrom`、
-`groupPolicy`，以及以会话 ID 为键的 `groups`（`{mode, allowFrom}`）。`group_allowlist` 里的每个群都要在
-`groups` 里有一项。
+`groupPolicy`，以及以会话 ID 为键的 `groups`（`{mode, allowFrom}`）。`groupPolicy` 为 `allowlist` 时，`groups`
+里有的群 SDK 都会放行，所以 `groups` 必须和 `group_allowlist` 完全一致：移出名单的群，要把它那一项删掉。
+
+SDK 从 `orgConfig.owner.member_id` 读取 Owner。启动 SDK 前就要填好，换 Owner 后要更新。它为空且 `dmPolicy` 为
+`owner` 时，第一个发私信的成员会成为 Owner。
 
 | `event` | `data` 里的字段 |
 |---|---|

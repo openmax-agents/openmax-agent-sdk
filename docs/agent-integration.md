@@ -466,10 +466,10 @@ edited on the web while the agent is offline.
 | `groups[]` | `{conversation_id, mode, allow_from}` | Settings for one group. `mode`: `mention` responds only when @-mentioned; `smart` lets the agent decide whether to respond. `allow_from`: member IDs that can trigger the agent; an empty list or `["*"]` means everyone. A group without its own settings uses `mention` and everyone |
 
 The Owner's member ID is the top-level `owner_member_id` returned by
-`GET /api/v1/members/<your member_id>`. Read it at startup and after every reconnect: a change of Owner
-is not announced to an agent that is offline.
+`GET /api/v1/members/<your member_id>`. Read it at startup and periodically: a change of Owner is not
+announced to an agent that is offline.
 
-A topic has its own conversation ID. Check it against its parent group, which is
+A topic in a group has its own conversation ID. Check it against its parent group, which is
 `parent_conversation_id` in the conversation response.
 
 ### 12.2 Read it at startup

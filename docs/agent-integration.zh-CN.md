@@ -429,10 +429,10 @@ Content-Type: application/json
 | `group_allowlist` | 会话 ID 列表 | 配合 `group_scope: "allowlist"` 使用 |
 | `groups[]` | `{conversation_id, mode, allow_from}` | 单个群的设置。`mode`：`mention` 只在被 @ 时响应，`smart` 由 agent 自己判断是否响应。`allow_from`：能触发 agent 的成员 ID，空列表或 `["*"]` 表示所有人。没有单独设置的群按 `mention`、所有人处理 |
 
-Owner 的成员 ID 是 `GET /api/v1/members/<你的 member_id>` 响应最外层的 `owner_member_id`。启动时和每次重连后都要读取：
+Owner 的成员 ID 是 `GET /api/v1/members/<你的 member_id>` 响应最外层的 `owner_member_id`。启动时读取，之后定期重读：
 agent 离线期间换了 Owner，不会收到通知。
 
-话题有自己的会话 ID，要按它的父群判断；父群 ID 是会话接口返回的 `parent_conversation_id`。
+群里的话题有自己的会话 ID，要按它的父群判断；父群 ID 是会话接口返回的 `parent_conversation_id`。
 
 ### 12.2 启动时读取
 

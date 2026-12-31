@@ -117,11 +117,3 @@ Implement `saveSession(orgId, partial)` by merging the supplied fields into the
 same session record, preserving the marker. Supply a persistent `storage`
 provider for the inbox ledger so completed deliveries can be deduplicated on
 restart. A crash before the ledger write completes can still cause redelivery.
-
-Set `storage.durable: true` (a boolean) only if successful storage writes
-survive process restarts. Leave it unset for in-memory or temporary storage.
-With durable storage, catch-up can deliver later messages while a previous
-message is still being handled. It holds the cursor before the pending message
-and tries catch-up again after the handler settles. Ordinary catch-up follows
-up once and releases the cursor if it has read 2,000 events with more still
-waiting. First catch-up retains the cursor and retries until it finishes.

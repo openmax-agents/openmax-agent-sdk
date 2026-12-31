@@ -1895,6 +1895,21 @@ test('owner lookup resolves missing member IDs within each organization', async 
   assert.equal(second.owner.member_id, undefined);
 });
 
+test('owner lookup waits when the current member ID is missing', async (t) => {
+  const { http } = makeHttp([
+    { match: (url) => url.endsWith('/me'), data: {} },
+  ]);
+  const org = baseOrg({ owner: {}, self: { display_name: 'Bot' } });
+  const { bridge, sockets } = makeBridge({
+    http, orgConfigs: [org], inbound: { deliver: async () => ({ ok: true }) },
+  });
+  t.after(() => bridge.stop());
+  await bridge.start();
+  await flush();
+  assert.equal(sockets.length, 0);
+  assert.equal(org.owner.member_id, undefined);
+});
+
 for (const record of ['text', {}, { member_id: 'another-member' }]) {
   test('owner lookup waits for a matching member record', async (t) => {
     const { http } = makeHttp([]);
@@ -1937,6 +1952,7 @@ for (const phase of ['pending lookup', 'scheduled retry']) {
     await bridge.stop();
     ready = true;
     pending.resolve({ member_id: 'self1', owner_member_id: 'platform-owner' });
+    await flush();
     t.mock.timers.tick(30_000);
     await flush();
     assert.equal(sockets.length, 0);

@@ -86,7 +86,7 @@
  *          used by tests and manual replay).
  */
 
-import { setTimeout as delay } from 'node:timers/promises';
+import timers from 'node:timers/promises';
 import { WsClient, createDeduper } from './transport/ws.js';
 import { createInboxLedger } from './sync/inbox-ledger.js';
 import { SyncEngine } from './sync/sync-engine.js';
@@ -263,11 +263,12 @@ export class CwsAgentBridge {
   // ── protocol read helpers (thin http wrappers, cached; port of comm-bridge) ──
   #ap(p) { return this.http.apiPath(p); }
 
-  async #fetchMessageDetail(orgId, conversationId, messageId) {
+  async #fetchMessageDetail(orgId, conversationId, messageId, initial) {
     try {
       return await this.http.getForOrg(orgId, this.#ap(`/conversations/${conversationId}/messages/${messageId}`));
     } catch (e) {
       this.#warn(`fetchMessageDetail conv=${conversationId} msg=${messageId} failed: ${e.message}`);
+      if (initial && e.status !== 404 && e.status !== 403) throw e;
       return null;
     }
   }
@@ -334,7 +335,7 @@ export class CwsAgentBridge {
   // the adapter. This method stops at: dedupe → detail → hoist → ledger.record →
   // conversation → decideInbound → deliver (or reject-notice on a drop).
   #makeOrgMessageHandler(orgConfig, sessionRef, ledger) {
-    return async (payload) => {
+    return async (payload, initial = false) => {
       const notification = payload?.payload || payload;
       const notifId = notification?.id;
       const notifConv = notification?.conversation_id;
@@ -367,7 +368,7 @@ export class CwsAgentBridge {
       let committed = false;
       try {
         // (2) fetch full message detail and merge over the notification frame.
-        const detail = await this.#fetchMessageDetail(orgConfig.org_id, notification.conversation_id, notification.id);
+        const detail = await this.#fetchMessageDetail(orgConfig.org_id, notification.conversation_id, notification.id, initial);
         const msg = { ...notification, ...(detail || {}) };
 
         // (3) inbox-seq ledger. Source priority: sync-frame notification.seq,
@@ -390,6 +391,11 @@ export class CwsAgentBridge {
           if (ledger && inboxSeq != null) ledger.record(inboxSeq);
           committed = true;
         };
+
+        if (initial && detail === null) {
+          commitConsumed();
+          return;
+        }
 
         // (4) hoist scalar fields the sync-catch-up envelope nests under `message`
         // so downstream consumers see a uniform shape regardless of arrival path.
@@ -649,6 +655,7 @@ export class CwsAgentBridge {
     const syncSeq = session.sync_seq ?? session.last_seq ?? 0;
     const sessionRef = { sync_seq: syncSeq };
     const inboxStarted = session.inbox_started === true;
+    let initialSyncPending = false;
     let initialSync;
     let initialController;
 
@@ -656,10 +663,13 @@ export class CwsAgentBridge {
     const catchUpNewInbox = async (signal) => {
       let retryDelay = 1000;
       while (!signal.aborted) {
-        if (await sync.syncMissedEvents(orgConfig, sessionRef, null, signal)) return;
+        if (await sync.syncMissedEvents(orgConfig, sessionRef, null, signal)) {
+          initialSyncPending = false;
+          return;
+        }
         if (signal.aborted) return;
         try {
-          await delay(retryDelay, undefined, { signal, ref: false });
+          await timers.setTimeout(retryDelay, undefined, { signal, ref: false });
         } catch (error) {
           if (error.name === 'AbortError') return;
           throw error;
@@ -673,7 +683,7 @@ export class CwsAgentBridge {
     // /sync catch-up events flow through the same dedupe→policy→deliver path.
     const sync = new SyncEngine({
       http: this.http,
-      onMessage: (ev) => handleIncomingMessage(ev),
+      onMessage: (ev, initial) => handleIncomingMessage(ev, initial),
       saveSession: (s, partial) => { try { this.callbacks.saveSession?.(s, partial); } catch {} },
       logger: this.logger,
       deviceId: this.wsOpts.deviceId,
@@ -698,7 +708,7 @@ export class CwsAgentBridge {
       // the arg and swept only from sessionRef.sync_seq — which can be ahead of
       // the durable ack, leaving that hole unrecoverable.
       onGapSync: (ackedSeq) => {
-        if (!initialSync) sync.syncMissedEvents(orgConfig, sessionRef, ackedSeq);
+        if (!initialSyncPending) sync.syncMissedEvents(orgConfig, sessionRef, ackedSeq);
       },
     });
     await ledger.load();
@@ -767,7 +777,8 @@ export class CwsAgentBridge {
         // reconnect. Fired here, matching comm-bridge onOpen order.
         this._reportAgentOnline(orgConfig).catch(e =>
           this.#warn(`[${orgId}] online-report failed: ${e.message} — will retry on next reconnect`));
-        if (inboxStarted && (!sessionRef.sync_seq || initialSync)) {
+        if (inboxStarted && (!sessionRef.sync_seq || initialSyncPending)) {
+          initialSyncPending = true;
           const previousSync = initialSync;
           cancelInitialSync();
           const controller = new AbortController();
@@ -775,11 +786,7 @@ export class CwsAgentBridge {
           const work = (async () => {
             await previousSync;
             if (controller.signal.aborted) return;
-            if (sessionRef.sync_seq > 0) {
-              await sync.syncMissedEvents(orgConfig, sessionRef);
-            } else {
-              await catchUpNewInbox(controller.signal);
-            }
+            await catchUpNewInbox(controller.signal);
           })();
           initialSync = work;
           try {

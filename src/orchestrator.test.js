@@ -873,8 +873,9 @@ test('send() omits mentions when none are given', async () => {
   assert.ok(!('mentions' in JSON.parse(call.opts.body)));
 });
 
-function inboxScenario({ session = {}, events = [], deliver, storage } = {}) {
+function inboxScenario({ session = {}, events = [], deliver, storage, lookup, org = baseOrg() } = {}) {
   const requests = [];
+  const acks = [];
   const delivered = [];
   const { http } = makeHttp([
     { match: (url) => /\/conversations\/c1$/.test(url), data: { id: 'c1', type: 'dm' } },
@@ -884,6 +885,7 @@ function inboxScenario({ session = {}, events = [], deliver, storage } = {}) {
     const match = /\/messages\/m(\d+)$/.exec(path);
     if (!match) return get(org, path);
     const seq = Number(match[1]);
+    await lookup?.(seq);
     return {
       id: 'm' + seq, sender_id: 'u1', inbox_seq: seq, seq, type: 'text',
       content: { content_type: 'text', body: { text: 'hello' } },
@@ -891,6 +893,7 @@ function inboxScenario({ session = {}, events = [], deliver, storage } = {}) {
   };
   const post = http.postForOrg.bind(http);
   http.postForOrg = async (org, path, body) => {
+    if (path.endsWith('/sync/ack')) acks.push(body.seq);
     if (!path.endsWith('/sync')) return post(org, path, body);
     requests.push(body.since_seq);
     const available = events.filter((event) => event.seq > body.since_seq);
@@ -898,7 +901,7 @@ function inboxScenario({ session = {}, events = [], deliver, storage } = {}) {
   };
   return {
     ...makeBridge({
-      http, orgConfigs: [baseOrg()], storage,
+      http, orgConfigs: [org], storage,
       callbacks: {
         loadSession: async () => session,
         saveSession: (_org, partial) => Object.assign(session, partial),
@@ -908,7 +911,7 @@ function inboxScenario({ session = {}, events = [], deliver, storage } = {}) {
         return deliver ? deliver(message) : { ok: true };
       } },
     }),
-    requests, delivered,
+    requests, delivered, acks,
   };
 }
 
@@ -942,6 +945,7 @@ test('marked inbox delivers backlog in order and resumes from its saved cursor',
 
 for (const count of [1, 2]) {
   test('initial inbox retries a failed delivery with ' + count + ' pending message(s)', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     let attempts = 0;
     const scenario = inboxScenario({
       session: { inbox_started: true },
@@ -952,7 +956,8 @@ for (const count of [1, 2]) {
     });
     await openInbox(t, scenario);
     assert.equal(attempts, 1);
-    await new Promise((resolve) => setTimeout(resolve, 1100));
+    t.mock.timers.tick(1100);
+    await flush();
     assert.equal(attempts, 2);
     assert.deepEqual(scenario.delivered, count === 1 ? ['m1', 'm1'] : ['m1', 'm2', 'm2']);
   });
@@ -969,13 +974,15 @@ test('initial inbox continues over the ordinary 2000-event sweep limit', async (
 
 for (const session of [{}, { sync_seq: 0 }, { inbox_started: 'true' }]) {
   test('ordinary zero cursor seeks without replay or automatic retries ' + JSON.stringify(session), async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const scenario = inboxScenario({ session, events: inboxEvents(2), deliver: async () => ({ ok: false }) });
     await openInbox(t, scenario);
     assert.deepEqual(scenario.requests, [0]);
     assert.deepEqual(scenario.delivered, []);
     scenario.bridge.injectFrame('org1', msgFrame({ id: 'm3' }));
     await flush();
-    await new Promise((resolve) => setTimeout(resolve, 1100));
+    t.mock.timers.tick(1100);
+    await flush();
     assert.deepEqual(scenario.delivered, ['m3']);
     assert.deepEqual(scenario.requests, [0]);
   });
@@ -983,6 +990,7 @@ for (const session of [{}, { sync_seq: 0 }, { inbox_started: 'true' }]) {
 
 for (const action of ['stop', 'disconnect']) {
   test(action + ' cancels initial inbox retry after delivery failure', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const scenario = inboxScenario({
       session: { inbox_started: true },
       events: inboxEvents(1),
@@ -995,19 +1003,21 @@ for (const action of ['stop', 'disconnect']) {
     } else {
       scenario.sockets[0].emit('close', 1006, Buffer.alloc(0));
     }
-    await new Promise((resolve) => setTimeout(resolve, 1100));
+    t.mock.timers.tick(1100);
+    await flush();
     assert.deepEqual(scenario.requests, [0]);
   });
 }
 
 test('marked empty inbox is fetched again on a new connection', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const events = [];
   const scenario = inboxScenario({ session: { inbox_started: true }, events });
   await openInbox(t, scenario);
   assert.deepEqual(scenario.requests, [0]);
   scenario.sockets[0].emit('close', 1006, Buffer.alloc(0));
   events.push(...inboxEvents(1));
-  await new Promise((resolve) => setTimeout(resolve, 1500));
+  t.mock.timers.tick(1500);
   await flush();
   assert.equal(scenario.sockets.length, 2);
   scenario.sockets[1].emit('open');
@@ -1091,3 +1101,89 @@ for (const complete of [false, true]) {
     }
   });
 }
+
+for (const dmPolicy of ['owner', 'open']) {
+  test('first catch-up retries temporary detail failures with DM policy ' + dmPolicy, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let lookups = 0;
+    const session = { inbox_started: true };
+    const org = baseOrg({ owner: { member_id: 'u1' }, access: { dmPolicy } });
+    const scenario = inboxScenario({
+      session, org, events: inboxEvents(2),
+      lookup: (seq) => {
+        if (seq === 1 && ++lookups === 1) {
+          throw Object.assign(new Error('temporarily unavailable'), { status: 503 });
+        }
+      },
+      deliver: async (message) => {
+        assert.equal(message.text, 'hello');
+        return { ok: true };
+      },
+    });
+    await openInbox(t, scenario);
+    assert.deepEqual(scenario.delivered, []);
+    assert.deepEqual(scenario.acks, []);
+    assert.equal(session.sync_seq ?? 0, 0);
+    t.mock.timers.tick(1000);
+    await flush();
+    assert.deepEqual(scenario.requests, [0, 0]);
+    assert.deepEqual(scenario.delivered, ['m1', 'm2']);
+    assert.equal(session.sync_seq, 2);
+  });
+}
+
+for (const status of [403, 404]) {
+  test('first catch-up skips message detail HTTP ' + status, async (t) => {
+    const session = { inbox_started: true };
+    const scenario = inboxScenario({
+      session, events: inboxEvents(2), lookup: (seq) => {
+        if (seq === 1) throw Object.assign(new Error('unavailable'), { status });
+      },
+    });
+    await openInbox(t, scenario);
+    assert.deepEqual(scenario.requests, [0]);
+    assert.deepEqual(scenario.delivered, ['m2']);
+    assert.equal(session.sync_seq, 2);
+    assert.deepEqual(scenario.acks, [2]);
+  });
+}
+
+test('unfinished first catch-up retries after reconnect with a positive cursor', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const session = { inbox_started: true };
+  let attempts = 0;
+  const scenario = inboxScenario({
+    session, events: inboxEvents(2),
+    deliver: async (message) => ({ ok: message.messageId === 'm1' || ++attempts === 3 }),
+  });
+  await openInbox(t, scenario);
+  assert.deepEqual(scenario.delivered, ['m1', 'm2']);
+  scenario.sockets[0].emit('close', 1006, Buffer.alloc(0));
+  t.mock.timers.tick(5000);
+  await flush();
+  assert.equal(session.sync_seq, 1);
+  assert.equal(attempts, 1);
+  scenario.sockets[1].emit('open');
+  await flush();
+  assert.deepEqual(scenario.requests, [0, 1]);
+  assert.equal(attempts, 2);
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.deepEqual(scenario.requests, [0, 1, 1]);
+  assert.deepEqual(scenario.delivered, ['m1', 'm2', 'm2', 'm2']);
+  assert.equal(session.sync_seq, 2);
+});
+
+test('marked positive cursor after process restart only runs ordinary catch-up', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const scenario = inboxScenario({
+    session: { sync_seq: 1, inbox_started: true },
+    events: inboxEvents(2),
+    deliver: async () => ({ ok: false }),
+  });
+  await openInbox(t, scenario);
+  assert.deepEqual(scenario.delivered, ['m2']);
+  t.mock.timers.tick(30000);
+  await flush();
+  assert.deepEqual(scenario.requests, [1]);
+});

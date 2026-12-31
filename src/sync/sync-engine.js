@@ -90,7 +90,7 @@ export class SyncEngine {
    *        min(sessionRef.sync_seq, floorSeq) so a hole BELOW the persisted
    *        cursor is re-pulled (issue #5). Omitted/null on the reconnect
    *        catch-up path → sweeps from the cursor exactly as before.
-   * @param {AbortSignal} [initialSignal]  first catch-up from zero. Returns true
+   * @param {AbortSignal} [initialSignal]  first catch-up from the current cursor. Returns true
    *        only after draining the backlog for this connection.
    */
   async syncMissedEvents(orgConfig, sessionRef, floorSeq = null, initialSignal) {
@@ -108,7 +108,7 @@ export class SyncEngine {
       // ledger never recorded that seq). Sweeping from min(cursor, ack) re-pulls
       // that hole; replays at/under the cursor are rejected by ledger.has(), so
       // the lower floor never double-delivers.
-      const startSeq = initialSignal ? 0 : (typeof floorSeq === 'number' && floorSeq >= 0)
+      const startSeq = (typeof floorSeq === 'number' && floorSeq >= 0)
         ? Math.min(cursorSeq, floorSeq)
         : cursorSeq;
       let sinceSeq = startSeq;
@@ -136,7 +136,7 @@ export class SyncEngine {
             conversation_id: ev.conversation_id,
             seq: ev.seq,
             _via: 'sync',
-          });
+          }, Boolean(initialSignal));
           if (initialSignal?.aborted) return;
           if (typeof ev.seq === 'number' && ev.seq > sinceSeq) sinceSeq = ev.seq;
         }

@@ -108,7 +108,10 @@ After registering a new identity and accepting an invitation, an adapter may
 save `inbox_started: true` in that organization's session before its first
 connection. Return the boolean from `loadSession(orgId)`. With a zero cursor
 the bridge starts catch-up at the beginning of the inbox and retries transient
-failures while connected. A positive cursor resumes normal catch-up.
+failures while connected. If the connection drops, an unfinished first
+catch-up resumes on reconnect in the same process. After a process restart,
+a positive cursor resumes normal catch-up. The first catch-up logs and skips
+messages whose detail lookup returns HTTP 403 or 404.
 
 Implement `saveSession(orgId, partial)` by merging the supplied fields into the
 same session record, preserving the marker. Supply a persistent `storage`

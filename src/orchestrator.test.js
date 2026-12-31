@@ -94,7 +94,7 @@ function makeHttp(routes) {
   return { http, fetch };
 }
 
-function makeBridge({ http, orgConfigs, inbound, callbacks = {}, reporters = {}, ws = {}, storage }) {
+function makeBridge({ http, orgConfigs, inbound, callbacks = {}, reporters = {}, ws = {}, storage, logger = quietLogger }) {
   const sockets = [];
   const bridge = new CwsAgentBridge({
     http,
@@ -105,7 +105,7 @@ function makeBridge({ http, orgConfigs, inbound, callbacks = {}, reporters = {},
       ...ws,
     },
     orgConfigs,
-    providers: { inbound, logger: quietLogger, ...(storage ? { storage } : {}) },
+    providers: { inbound, logger, ...(storage ? { storage } : {}) },
     // syncSelf reports ready immediately so the self-name hydration barrier
     // resolves on the first attempt (no retry backoff) in tests.
     callbacks: { syncSelf: async () => ({ nameReady: true }), ...callbacks },
@@ -873,7 +873,7 @@ test('send() omits mentions when none are given', async () => {
   assert.ok(!('mentions' in JSON.parse(call.opts.body)));
 });
 
-function inboxScenario({ session = {}, events = [], deliver, storage, lookup, org = baseOrg() } = {}) {
+function inboxScenario({ session = {}, events = [], deliver, storage, lookup, logger, org = baseOrg() } = {}) {
   const requests = [];
   const acks = [];
   const delivered = [];
@@ -901,7 +901,7 @@ function inboxScenario({ session = {}, events = [], deliver, storage, lookup, or
   };
   return {
     ...makeBridge({
-      http, orgConfigs: [org], storage,
+      http, orgConfigs: [org], storage, logger,
       callbacks: {
         loadSession: async () => session,
         saveSession: (_org, partial) => Object.assign(session, partial),
@@ -1186,4 +1186,77 @@ test('marked positive cursor after process restart only runs ordinary catch-up',
   t.mock.timers.tick(30000);
   await flush();
   assert.deepEqual(scenario.requests, [1]);
+});
+
+test('ledger gap recovery pauses for first catch-up and resumes after it completes', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 1000 });
+  const session = { inbox_started: true };
+  const events = inboxEvents(2);
+  const gapChecks = [];
+  const recoveredTexts = [];
+  let detailAvailable = false;
+  let liveAttempts = 0;
+  const scenario = inboxScenario({
+    session, events,
+    logger: {
+      ...quietLogger,
+      info: (_org, line) => {
+        if (line?.includes('inbox-ledger: gap persisted')) gapChecks.push(Date.now());
+      },
+    },
+    lookup: (seq) => {
+      if (seq === 2 && !detailAvailable) {
+        throw Object.assign(new Error('temporarily unavailable'), { status: 503 });
+      }
+    },
+    deliver: async (message) => {
+      if (message.messageId === 'm2') recoveredTexts.push(message.text);
+      return { ok: message.messageId !== 'm4' || ++liveAttempts > 1 };
+    },
+  });
+  await openInbox(t, scenario);
+  assert.deepEqual(scenario.delivered, ['m1']);
+  scenario.bridge.injectFrame('org1', msgFrame({ id: 'm3' }));
+  await flush();
+  assert.deepEqual(scenario.delivered, ['m1', 'm3']);
+
+  // Let the ledger observe and age the gap while the first sweep backs off.
+  for (let elapsed = 0; elapsed < 15_000; elapsed += 1000) {
+    t.mock.timers.tick(1000);
+    await flush();
+  }
+  const requestsBeforeGapCheck = scenario.requests.length;
+  t.mock.timers.tick(5000);
+  await flush();
+  assert.equal(gapChecks.length, 1);
+  assert.equal(scenario.requests.length, requestsBeforeGapCheck);
+  assert.deepEqual(recoveredTexts, []);
+  assert.equal(session.sync_seq, 1);
+
+  detailAvailable = true;
+  t.mock.timers.tick(11_000);
+  await flush();
+  assert.deepEqual(recoveredTexts, ['hello']);
+
+  // Let the ledger clear the resolved gap before introducing another one.
+  t.mock.timers.tick(4000);
+  await flush();
+  assert.equal(session.sync_seq, 3);
+  const checksBeforeSecondGap = gapChecks.length;
+
+  events.push(...inboxEvents(5).slice(3));
+  scenario.bridge.injectFrame('org1', msgFrame({ id: 'm4' }));
+  await flush();
+  scenario.bridge.injectFrame('org1', msgFrame({ id: 'm5' }));
+  await flush();
+  assert.deepEqual(scenario.delivered, ['m1', 'm3', 'm2', 'm4', 'm5']);
+  assert.equal(liveAttempts, 1);
+  for (let elapsed = 0; elapsed < 20_000; elapsed += 5000) {
+    t.mock.timers.tick(5000);
+    await flush();
+  }
+  assert.equal(gapChecks.length, checksBeforeSecondGap + 1);
+  assert.deepEqual(scenario.delivered, ['m1', 'm3', 'm2', 'm4', 'm5', 'm4']);
+  assert.equal(scenario.requests.at(-1), 3);
+  assert.equal(session.sync_seq, 5);
 });
